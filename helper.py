@@ -1,0 +1,151 @@
+from collections import Counter
+from pathlib import Path
+import re
+
+import emoji
+import pandas as pd
+from wordcloud import WordCloud
+
+
+STOP_WORDS = set(
+    Path(__file__).with_name("stop_hinglish.txt").read_text(encoding="utf-8").split()
+)
+MEDIA_MARKER = "<media omitted>"
+SYSTEM_USER = "group_notification"
+URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>]+", re.IGNORECASE)
+
+
+def _messages_for(selected_user, df):
+    if selected_user != "Overall":
+        df = df[df["user"] == selected_user]
+    return df.copy()
+
+
+def _content_messages(selected_user, df):
+    df = _messages_for(selected_user, df)
+    return df[
+        (df["user"] != SYSTEM_USER)
+        & ~df["message"].str.lower().str.contains(MEDIA_MARKER, na=False)
+    ].copy()
+
+
+def _words(messages):
+    """Return readable single words for the word-focused visualisations."""
+    return [
+        word
+        for message in messages
+        for word in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", message.lower(), flags=re.UNICODE)
+        if word not in STOP_WORDS
+    ]
+
+
+def fetch_stats(selected_user, df):
+    df = _messages_for(selected_user, df)
+    words = [word for message in df["message"] for word in message.split()]
+    media_messages = df["message"].str.lower().str.contains(MEDIA_MARKER, na=False).sum()
+    links = [url for message in df["message"] for url in URL_PATTERN.findall(message)]
+    return len(df), len(words), int(media_messages), len(links)
+
+
+def most_busy_users(df):
+    users = df[df["user"] != SYSTEM_USER]["user"]
+    counts = users.value_counts().head()
+    percentages = (users.value_counts(normalize=True) * 100).round(2)
+    table = percentages.rename_axis("name").reset_index(name="percent")
+    return counts, table
+
+
+def create_wordcloud(selected_user, df):
+    words = _words(_content_messages(selected_user, df)["message"])
+    if not words:
+        return None
+    return WordCloud(
+        width=900,
+        height=500,
+        min_font_size=10,
+        background_color="white",
+        collocations=False,
+        prefer_horizontal=0.9,
+    ).generate(" ".join(words))
+
+
+def most_common_words(selected_user, df):
+    words = _words(_content_messages(selected_user, df)["message"])
+    return pd.DataFrame(Counter(words).most_common(20), columns=["word", "count"])
+
+
+def emoji_helper(selected_user, df):
+    messages = _messages_for(selected_user, df)["message"]
+    emojis = [item["emoji"] for message in messages for item in emoji.emoji_list(message)]
+    return pd.DataFrame(Counter(emojis).most_common(), columns=["emoji", "count"])
+
+
+def monthly_timeline(selected_user, df):
+    df = _messages_for(selected_user, df)
+    timeline = df.groupby(["year", "month_num", "month"], sort=True).size().reset_index(name="message")
+    timeline["time"] = timeline["month"].str[:3] + "-" + timeline["year"].astype(str)
+    return timeline
+
+
+def daily_timeline(selected_user, df):
+    df = _messages_for(selected_user, df)
+    return df.groupby("only_date", sort=True).size().reset_index(name="message")
+
+
+def week_activity_map(selected_user, df):
+    df = _messages_for(selected_user, df)
+    order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    return df["day_name"].value_counts().reindex(order, fill_value=0)
+
+
+def month_activity_map(selected_user, df):
+    df = _messages_for(selected_user, df)
+    order = list(pd.date_range("2024-01-01", periods=12, freq="MS").month_name())
+    return df["month"].value_counts().reindex(order, fill_value=0)
+
+
+def hour_activity_map(selected_user, df):
+    df = _messages_for(selected_user, df)
+    return df["hour"].value_counts().reindex(range(24), fill_value=0)
+
+
+def conversation_insights(selected_user, df):
+    messages = _messages_for(selected_user, df)
+    text_messages = _content_messages(selected_user, df)
+    daily_counts = messages.groupby("only_date").size()
+    busiest_date = daily_counts.idxmax() if not daily_counts.empty else None
+    words = sum(len(message.split()) for message in text_messages["message"])
+    return {
+        "active_days": int(messages["only_date"].nunique()),
+        "busiest_date": busiest_date,
+        "busiest_messages": int(daily_counts.max()) if not daily_counts.empty else 0,
+        "average_words": round(words / len(text_messages), 1) if len(text_messages) else 0,
+    }
+
+
+def chat_summary(selected_user, df):
+    """Return the headline facts used in the plain-language summary."""
+    messages = _messages_for(selected_user, df)
+    people = messages[messages["user"] != SYSTEM_USER]
+    insights = conversation_insights(selected_user, df)
+    hourly_counts = messages["hour"].value_counts()
+    top_user = people["user"].value_counts()
+    common_words = most_common_words(selected_user, df)
+
+    return {
+        "participants": int(people["user"].nunique()),
+        "top_user": top_user.index[0] if not top_user.empty else None,
+        "top_user_messages": int(top_user.iloc[0]) if not top_user.empty else 0,
+        "peak_hour": int(hourly_counts.index[0]) if not hourly_counts.empty else None,
+        "top_word": common_words.iloc[0]["word"] if not common_words.empty else None,
+        **insights,
+    }
+
+
+def activity_heatmap(selected_user, df):
+    df = _messages_for(selected_user, df)
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    periods = [f"{hour:02d}-{(hour + 1) % 24:02d}" for hour in range(24)]
+    return df.pivot_table(
+        index="day_name", columns="period", values="message", aggfunc="count", fill_value=0
+    ).reindex(index=days, columns=periods, fill_value=0)
