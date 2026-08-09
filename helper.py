@@ -1,4 +1,6 @@
 from collections import Counter
+from html import escape
+import io
 from pathlib import Path
 import re
 
@@ -75,9 +77,9 @@ def create_wordcloud(selected_user, df):
     ).generate(" ".join(words))
 
 
-def most_common_words(selected_user, df):
+def most_common_words(selected_user, df, limit=40):
     words = _words(_content_messages(selected_user, df)["message"])
-    return pd.DataFrame(Counter(words).most_common(20), columns=["word", "count"])
+    return pd.DataFrame(Counter(words).most_common(limit), columns=["word", "count"])
 
 
 def emoji_helper(selected_user, df):
@@ -220,4 +222,125 @@ def build_report_csv(selected_user, df, stats=None):
         else:
             participation.to_csv(buffer, index=False)
 
+    return buffer.getvalue()
+
+
+def build_report_pdf(selected_user, df, stats=None):
+    """Build a compact WhatsApp analysis PDF entirely in memory."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    if stats is None:
+        stats = fetch_stats(selected_user, df)
+
+    messages = _messages_for(selected_user, df)
+    people = messages[messages["user"] != SYSTEM_USER]
+    date_range = "No dated messages"
+    if not messages.empty:
+        date_range = f"{messages['date'].min():%d %b %Y} to {messages['date'].max():%d %b %Y}"
+
+    buffer = io.BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=17 * mm,
+        bottomMargin=17 * mm,
+        title="WhatsApp Chat Analysis Report",
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ReportTitle",
+        parent=styles["Title"],
+        textColor=colors.HexColor("#025144"),
+        alignment=TA_CENTER,
+        spaceAfter=8 * mm,
+    )
+    heading_style = ParagraphStyle(
+        "ReportHeading",
+        parent=styles["Heading2"],
+        textColor=colors.HexColor("#025144"),
+        spaceBefore=5 * mm,
+        spaceAfter=3 * mm,
+    )
+    body_style = ParagraphStyle("ReportBody", parent=styles["BodyText"], leading=15)
+
+    def report_table(rows, widths=None):
+        table = Table(rows, colWidths=widths, repeatRows=1)
+        table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#025144")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D5DFDD")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F5")]),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ]
+            )
+        )
+        return table
+
+    scope = "Entire chat" if selected_user == "Overall" else selected_user
+    story = [
+        Paragraph("WhatsApp Chat Analysis", title_style),
+        Paragraph(f"<b>Scope:</b> {escape(str(scope))}<br/><b>Chat period:</b> {date_range}", body_style),
+        Spacer(1, 5 * mm),
+        Paragraph("Summary", heading_style),
+        report_table(
+            [
+                ["Metric", "Value"],
+                ["Total messages", f"{stats[0]:,}"],
+                ["Total words", f"{stats[1]:,}"],
+                ["Media shared", f"{stats[2]:,}"],
+                ["Links shared", f"{stats[3]:,}"],
+                ["Participants", f"{people['user'].nunique():,}"],
+            ],
+            widths=[95 * mm, 65 * mm],
+        ),
+    ]
+
+    words = most_common_words(selected_user, df, limit=10)
+    if not words.empty:
+        story.extend(
+            [
+                Paragraph("Most Used Words", heading_style),
+                report_table(
+                    [["Rank", "Word", "Count"]]
+                    + [
+                        [str(rank), escape(str(row["word"])), f"{int(row['count']):,}"]
+                        for rank, (_, row) in enumerate(words.iterrows(), start=1)
+                    ],
+                    widths=[25 * mm, 95 * mm, 40 * mm],
+                ),
+            ]
+        )
+
+    if selected_user == "Overall":
+        _, participation = most_busy_users(df)
+        if not participation.empty:
+            story.extend(
+                [
+                    Paragraph("Participation", heading_style),
+                    report_table(
+                        [["Participant", "Share of messages"]]
+                        + [
+                            [escape(str(row["name"])), f"{float(row['percent']):.2f}%"]
+                            for _, row in participation.head(10).iterrows()
+                        ],
+                        widths=[115 * mm, 45 * mm],
+                    ),
+                ]
+            )
+
+    document.build(story)
     return buffer.getvalue()

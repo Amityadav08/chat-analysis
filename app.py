@@ -1,11 +1,11 @@
-import io
-import zipfile
+import html
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
 import helper
+import ingestion
 import preprocessor
 
 # ---------------------------------------------------------------------------
@@ -477,7 +477,7 @@ st.markdown(
 
     /* ── Scrollable table container ── */
     .wa-table-scroll {{
-        max-height: 420px;
+        max-height: 500px;
         overflow-y: auto;
         border: 1px solid {WA_BORDER};
         border-radius: 12px;
@@ -498,6 +498,32 @@ st.markdown(
     }}
     .wa-table-scroll::-webkit-scrollbar-thumb:hover {{
         background: {WA_MUTED};
+    }}
+    .word-frequency-bar {{
+        height: 10px;
+        min-width: 110px;
+        background: {WA_PANEL};
+        border-radius: 999px;
+        overflow: hidden;
+    }}
+    .word-frequency-fill {{
+        height: 100%;
+        background: {WA_GREEN};
+        border-radius: inherit;
+        min-width: 3px;
+    }}
+    .word-frequency-cell {{
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 190px;
+    }}
+    .word-frequency-word {{
+        min-width: 76px;
+        max-width: 170px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }}
 </style>
 """,
@@ -566,23 +592,34 @@ def _create_wordcloud(selected_user: str, df: pd.DataFrame):
 # UI helpers
 # ---------------------------------------------------------------------------
 def render_word_table(common_words: pd.DataFrame):
-    """Render all most common words as a scrollable styled table."""
+    """Render a scrollable, graph-like ranking for the common words."""
     rows = []
+    maximum = int(common_words["count"].max()) if not common_words.empty else 0
     for rank, (_, row) in enumerate(common_words.iterrows(), start=1):
+        count = int(row["count"])
+        width = (count / maximum * 100) if maximum else 0
+        word = html.escape(str(row["word"]))
         rows.append(
             f"""<tr>
                 <td>{rank}</td>
-                <td><strong>{row['word']}</strong></td>
-                <td>{row['count']:,} <span class="tick">✓✓</span></td>
+                <td>
+                    <div class="word-frequency-cell">
+                        <strong class="word-frequency-word" title="{word}">{word}</strong>
+                        <div class="word-frequency-bar" aria-label="{count:,} uses">
+                            <div class="word-frequency-fill" style="width:{width:.1f}%"></div>
+                        </div>
+                    </div>
+                </td>
+                <td>{count:,} <span class="tick">✓✓</span></td>
             </tr>"""
         )
-    html = f"""
+    table_html = f"""
     <div class="wa-table-scroll">
     <table class="wa-word-table">
         <thead>
             <tr>
                 <th>#</th>
-                <th>Word</th>
+                <th>Word frequency</th>
                 <th>Count</th>
             </tr>
         </thead>
@@ -592,7 +629,7 @@ def render_word_table(common_words: pd.DataFrame):
     </table>
     </div>
     """
-    st.markdown(html, unsafe_allow_html=True)
+    st.markdown(table_html, unsafe_allow_html=True)
 
 
 def render_emoji_table(emoji_df: pd.DataFrame):
@@ -606,7 +643,7 @@ def render_emoji_table(emoji_df: pd.DataFrame):
                 <td>{row['count']:,} <span class="tick">✓✓</span></td>
             </tr>"""
         )
-    html = f"""
+    table_html = f"""
     <div class="wa-table-scroll">
     <table class="wa-word-table">
         <thead>
@@ -622,7 +659,89 @@ def render_emoji_table(emoji_df: pd.DataFrame):
     </table>
     </div>
     """
-    st.markdown(html, unsafe_allow_html=True)
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+def render_activity_heatmap(heatmap: pd.DataFrame):
+    """Render a horizontally swipeable heatmap that remains readable on phones."""
+    maximum = int(heatmap.to_numpy().max()) if not heatmap.empty else 0
+    header_cells = "".join(f"<th>{html.escape(str(period))}</th>" for period in heatmap.columns)
+    body_rows = []
+
+    for day, values in heatmap.iterrows():
+        cells = []
+        for value in values:
+            amount = int(value)
+            intensity = amount / maximum if maximum else 0
+            alpha = 0.12 + (0.78 * intensity) if amount else 0
+            background = f"rgba(0, 168, 132, {alpha:.2f})" if amount else "#1F2C34"
+            text_color = "#ffffff" if intensity >= 0.55 else "#E9EDEF"
+            cells.append(
+                f'<td style="background:{background};color:{text_color}">{amount}</td>'
+            )
+        body_rows.append(
+            f"<tr><th>{html.escape(str(day))}</th>{''.join(cells)}</tr>"
+        )
+
+    heatmap_html = f"""
+    <style>
+      .mobile-heatmap-scroll {{
+        overflow: auto;
+        max-height: 350px;
+        border: 1px solid #2A3942;
+        border-radius: 12px;
+        touch-action: pan-x pan-y;
+        -webkit-overflow-scrolling: touch;
+      }}
+      .mobile-heatmap-grid {{
+        border-collapse: separate;
+        border-spacing: 3px;
+        min-width: 1280px;
+        width: 100%;
+        color: #E9EDEF;
+        font-family: sans-serif;
+        font-size: 12px;
+      }}
+      .mobile-heatmap-grid th, .mobile-heatmap-grid td {{
+        min-width: 42px;
+        height: 34px;
+        padding: 4px;
+        text-align: center;
+        border-radius: 5px;
+      }}
+      .mobile-heatmap-grid thead th {{
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: #111B21;
+        color: #8696A0;
+        font-size: 10px;
+        font-weight: 600;
+      }}
+      .mobile-heatmap-grid tbody th {{
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        min-width: 84px;
+        background: #111B21;
+        color: #E9EDEF;
+        text-align: left;
+        padding-left: 10px;
+      }}
+      .mobile-heatmap-grid thead th:first-child {{
+        left: 0;
+        z-index: 3;
+        min-width: 84px;
+      }}
+    </style>
+    <div class="mobile-heatmap-scroll" aria-label="Message activity heatmap. Swipe horizontally to view every hour.">
+      <table class="mobile-heatmap-grid">
+        <thead><tr><th>Day / hour</th>{header_cells}</tr></thead>
+        <tbody>{''.join(body_rows)}</tbody>
+      </table>
+    </div>
+    """
+    st.html(heatmap_html)
 
 
 # ---------------------------------------------------------------------------
@@ -685,7 +804,7 @@ uploaded_file = st.file_uploader(
 )
 
 st.markdown(
-    '<div class="wa-file-info">⬆ 500MB per file • TXT, ZIP</div>',
+    '<div class="wa-file-info">⬆ Up to 100MB per file • TXT, ZIP</div>',
     unsafe_allow_html=True,
 )
 
@@ -705,20 +824,26 @@ if uploaded_file is None:
     st.stop()
 
 # ---------------------------------------------------------------------------
-# Decode
+# Validate and decode
 # ---------------------------------------------------------------------------
-if uploaded_file.name.lower().endswith(".zip"):
-    with zipfile.ZipFile(uploaded_file) as zf:
-        txt_files = [n for n in zf.namelist() if n.lower().endswith(".txt")]
-        if not txt_files:
-            st.error("No .txt chat file found inside the zip.")
-            st.stop()
-        chosen = txt_files[0]
-        if len(txt_files) > 1:
-            chosen = st.selectbox("Select the chat file to analyse", txt_files)
-        data = zf.read(chosen).decode("utf-8-sig", errors="replace")
-else:
-    data = uploaded_file.getvalue().decode("utf-8-sig", errors="replace")
+raw_upload = uploaded_file.getvalue()
+
+if len(raw_upload) > ingestion.MAX_UPLOAD_BYTES:
+    st.error("This upload is larger than the 100 MB analysis limit. Export the chat without media and try again.")
+    st.stop()
+
+try:
+    if uploaded_file.name.lower().endswith(".zip"):
+        zip_contents = ingestion.inspect_zip(raw_upload)
+        chosen = zip_contents.text_files[0]
+        if len(zip_contents.text_files) > 1:
+            chosen = st.selectbox("Select the chat file to analyse", zip_contents.text_files)
+        data = ingestion.read_zip_text(raw_upload, chosen)
+    else:
+        data = ingestion.read_text_upload(raw_upload)
+except ingestion.UploadValidationError as error:
+    st.error(str(error))
+    st.stop()
 
 # ---------------------------------------------------------------------------
 # Parse
@@ -729,30 +854,36 @@ with st.spinner("🔍 Parsing chat file…"):
 if df.empty:
     st.error(
         "No WhatsApp messages were recognised. "
-        "Please export the chat as a .txt file (without media) and try again."
+        "Please export the chat from WhatsApp without media and try again."
     )
     st.stop()
 
+skipped_timestamp_lines = df.attrs.get("skipped_timestamp_lines", 0)
+if skipped_timestamp_lines:
+    st.warning(
+        f"{skipped_timestamp_lines} line(s) looked like a timestamp but used an unsupported format, "
+        "so they were not added to the previous message."
+    )
+
 # ---------------------------------------------------------------------------
-# User selector
+# Detected-chat preview and user selector
 # ---------------------------------------------------------------------------
 user_list = sorted(user for user in df["user"].unique() if user != helper.SYSTEM_USER)
 user_list.insert(0, "Overall")
+
+content_messages = df[df["user"] != helper.SYSTEM_USER]
+date_range = f"{df['date'].min():%d %b %Y} – {df['date'].max():%d %b %Y}"
+preview_col1, preview_col2, preview_col3 = st.columns(3)
+preview_col1.metric("Messages detected", f"{len(df):,}")
+preview_col2.metric("Participants", f"{content_messages['user'].nunique():,}")
+preview_col3.metric("Chat period", date_range)
+
+if not content_messages.empty:
+    preview = content_messages.head(2).copy()
+    st.caption("Detected chat preview")
+    st.dataframe(preview[["date", "user", "message"]], hide_index=True, width="stretch")
+
 selected_user = st.selectbox("👤 Show analysis for", user_list, key="selected_user")
-
-if st.button("✨ Show Analysis", type="primary"):
-    st.session_state.show_analysis = True
-
-if not st.session_state.get("show_analysis"):
-    st.markdown(
-        """
-        <div class="wa-hint">
-            👆 Tap <strong>✨ Show Analysis</strong> to reveal your chat insights.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.stop()
 
 # ---------------------------------------------------------------------------
 # Analysis tabs
@@ -894,19 +1025,8 @@ with tab1:
     # ── Activity heatmap ──
     st.markdown('<p class="section-header">🔥 Activity Heatmap</p>', unsafe_allow_html=True)
     heatmap = _activity_heatmap(selected_user, df)
-    fig, ax = plt.subplots(figsize=(14, 6))
-    im = ax.imshow(heatmap, aspect="auto", cmap="YlOrRd")
-    ax.set_xticks(range(len(heatmap.columns)))
-    ax.set_xticklabels(heatmap.columns, rotation=45, ha="right", fontsize=8)
-    ax.set_yticks(range(len(heatmap.index)))
-    ax.set_yticklabels(heatmap.index, fontsize=10)
-    for i in range(heatmap.shape[0]):
-        for j in range(heatmap.shape[1]):
-            val = heatmap.iloc[i, j]
-            if val > 0:
-                ax.text(j, i, str(val), ha="center", va="center", fontsize=7)
-    plt.colorbar(im, ax=ax, label="Messages")
-    st.pyplot(fig, width="stretch")
+    st.caption("Swipe sideways to view all 24 hours. The day labels stay visible while you scroll.")
+    render_activity_heatmap(heatmap)
 
 # ===========================================================================
 # TAB 2 – WORDS & EMOJI
@@ -915,14 +1035,7 @@ with tab2:
     st.markdown('<p class="section-header">📊 Most Common Words</p>', unsafe_allow_html=True)
     common_words = _most_common_words(selected_user, df)
     if not common_words.empty:
-        col1, col2 = st.columns(2)
-        with col1:
-            # Emoji + number table format
-            st.markdown("**📋 Word Frequency Table**")
-            render_word_table(common_words)
-        with col2:
-            st.markdown("**📊 Word Frequency Chart**")
-            st.bar_chart(common_words.set_index("word")["count"], width="stretch")
+        render_word_table(common_words)
     else:
         st.info("No text messages to analyse.")
 
@@ -958,8 +1071,10 @@ with tab2:
 # ===========================================================================
 with tab3:
     st.markdown('<p class="section-header">🔎 Search Messages</p>', unsafe_allow_html=True)
-    search_query = st.text_input("Search for messages", key="search_query")
-    if search_query:
+    with st.form("message_search"):
+        search_query = st.text_input("Search for messages", key="search_query")
+        search_submitted = st.form_submit_button("Search messages", type="primary")
+    if search_submitted and search_query:
         results = helper.search_messages(selected_user, df, search_query)
         if results.empty:
             st.info("No messages match your search.")
@@ -974,4 +1089,12 @@ with tab3:
         data=csv_data,
         file_name="whatsapp_analysis_report.csv",
         mime="text/csv",
+    )
+
+    pdf_data = helper.build_report_pdf(selected_user, df, (num_messages, words, media_messages, links))
+    st.download_button(
+        label="📄 Download PDF Summary",
+        data=pdf_data,
+        file_name="whatsapp_analysis_summary.pdf",
+        mime="application/pdf",
     )
