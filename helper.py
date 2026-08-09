@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 import emoji
+import matplotlib
 import pandas as pd
 from wordcloud import WordCloud
 
@@ -13,6 +14,10 @@ STOP_WORDS = set(
 MEDIA_MARKER = "<media omitted>"
 SYSTEM_USER = "group_notification"
 URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>]+", re.IGNORECASE)
+DELETED_MESSAGE_PATTERN = re.compile(
+    r"^(?:this message was deleted|you deleted this message)[.!]?$",
+    re.IGNORECASE,
+)
 
 
 def _messages_for(selected_user, df):
@@ -26,6 +31,7 @@ def _content_messages(selected_user, df):
     return df[
         (df["user"] != SYSTEM_USER)
         & ~df["message"].str.lower().str.contains(MEDIA_MARKER, na=False)
+        & ~df["message"].str.match(DELETED_MESSAGE_PATTERN, na=False)
     ].copy()
 
 
@@ -149,3 +155,69 @@ def activity_heatmap(selected_user, df):
     return df.pivot_table(
         index="day_name", columns="period", values="message", aggfunc="count", fill_value=0
     ).reindex(index=days, columns=periods, fill_value=0)
+
+
+def search_messages(selected_user, df, query):
+    """Return messages containing the search query for the selected user."""
+    df = _messages_for(selected_user, df)
+    query = query.strip()
+    if not query:
+        return pd.DataFrame(columns=["date", "user", "message"])
+    mask = df["message"].str.contains(re.escape(query), case=False, na=False)
+    return df.loc[mask, ["date", "user", "message"]].copy()
+
+
+def configure_emoji_font():
+    """Configure matplotlib to use a font that supports emoji glyphs."""
+    from matplotlib import font_manager
+
+    candidates = ["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "DejaVu Sans"]
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    for name in candidates:
+        if name in available:
+            matplotlib.rcParams["font.family"] = [name, "DejaVu Sans"]
+            return name
+    return None
+
+
+def build_report_csv(selected_user, df, stats=None):
+    """Build a CSV report containing the key analysis tables."""
+    import io
+
+    if stats is None:
+        stats = fetch_stats(selected_user, df)
+
+    buffer = io.StringIO()
+    stats_df = pd.DataFrame(
+        {
+            "Metric": ["Total Messages", "Total Words", "Media Shared", "Links Shared"],
+            "Value": [stats[0], stats[1], stats[2], stats[3]],
+        }
+    )
+    stats_df.to_csv(buffer, index=False)
+    buffer.write("\n\n")
+
+    words = most_common_words(selected_user, df)
+    buffer.write("Most Common Words\n")
+    if words.empty:
+        buffer.write("No text messages to analyse.\n")
+    else:
+        words.to_csv(buffer, index=False)
+    buffer.write("\n\n")
+
+    emojis = emoji_helper(selected_user, df)
+    buffer.write("Emoji Analysis\n")
+    if emojis.empty:
+        buffer.write("No emoji shared.\n")
+    else:
+        emojis.to_csv(buffer, index=False)
+
+    if selected_user == "Overall":
+        buffer.write("\n\nParticipation\n")
+        _, participation = most_busy_users(df)
+        if participation.empty:
+            buffer.write("No participants.\n")
+        else:
+            participation.to_csv(buffer, index=False)
+
+    return buffer.getvalue()

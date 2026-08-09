@@ -13,10 +13,15 @@ TIMESTAMP_PATTERN = re.compile(
 )
 
 
-def preprocess(data, data_is_12_24=None):
-    """Convert a WhatsApp text export into a DataFrame used by the dashboard."""
+def preprocess(data, data_is_12_24=None, progress_callback=None):
+    """Convert a WhatsApp text export into a DataFrame used by the dashboard.
+
+    If ``progress_callback`` is provided, it is called with a float in
+    [0, 1] as parsing progresses so the UI can show a progress bar.
+    """
     matches = list(TIMESTAMP_PATTERN.finditer(data.replace("\ufeff", "")))
     rows = []
+    total = len(matches)
 
     for index, match in enumerate(matches):
         message_end = matches[index + 1].start() if index + 1 < len(matches) else len(data)
@@ -35,6 +40,9 @@ def preprocess(data, data_is_12_24=None):
             rows.append((timestamp, user.strip(), message.strip()))
         else:
             rows.append((timestamp, "group_notification", user_message))
+
+        if progress_callback is not None and total:
+            progress_callback((index + 1) / total)
 
     df = pd.DataFrame(rows, columns=["date", "user", "message"])
     if df.empty:

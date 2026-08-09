@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+import pandas as pd
 import streamlit as st
 
 import helper
@@ -14,7 +15,10 @@ if uploaded_file is None:
     st.info("Upload an exported WhatsApp .txt chat file from the sidebar to begin.")
 else:
     data = uploaded_file.getvalue().decode("utf-8-sig", errors="replace")
-    df = preprocessor.preprocess(data)
+
+    progress_bar = st.progress(0, text="Parsing chat file...")
+    df = preprocessor.preprocess(data, progress_callback=progress_bar.progress)
+    progress_bar.empty()
 
     if df.empty:
         st.error("No WhatsApp messages were recognised. Export the chat as a .txt file and try again.")
@@ -24,7 +28,13 @@ else:
     user_list.insert(0, "Overall")
     selected_user = st.sidebar.selectbox("Show analysis for", user_list)
 
+    if "show_analysis" not in st.session_state:
+        st.session_state.show_analysis = False
+
     if st.sidebar.button("Show Analysis", type="primary"):
+        st.session_state.show_analysis = True
+
+    if st.session_state.show_analysis:
         num_messages, words, media_messages, links = helper.fetch_stats(selected_user, df)
         st.title("Top Statistics")
         col1, col2, col3, col4 = st.columns(4)
@@ -76,6 +86,36 @@ else:
             ax.set_xlabel("Hour of day")
             st.pyplot(fig)
 
+        st.title("Activity Heatmap")
+        heatmap = helper.activity_heatmap(selected_user, df)
+        if heatmap.empty or heatmap.values.sum() == 0:
+            st.info("No activity data available for a heatmap.")
+        else:
+            fig, ax = plt.subplots(figsize=(12, 5))
+            im = ax.imshow(heatmap.values, cmap="YlOrRd", aspect="auto")
+            ax.set_xticks(range(len(heatmap.columns)))
+            ax.set_xticklabels(heatmap.columns, rotation=90, fontsize=8)
+            ax.set_yticks(range(len(heatmap.index)))
+            ax.set_yticklabels(heatmap.index)
+            ax.set_xlabel("Hour of day")
+            for i in range(heatmap.shape[0]):
+                for j in range(heatmap.shape[1]):
+                    value = heatmap.values[i, j]
+                    if value > 0:
+                        ax.text(j, i, int(value), ha="center", va="center", fontsize=7, color="black")
+            fig.colorbar(im, ax=ax, label="Messages")
+            st.pyplot(fig)
+
+        st.title("Month Activity")
+        month_map = helper.month_activity_map(selected_user, df)
+        if month_map.sum() == 0:
+            st.info("No activity data available for the month chart.")
+        else:
+            fig, ax = plt.subplots()
+            ax.bar(month_map.index, month_map.values, color="#0984E3")
+            ax.tick_params(axis="x", rotation=45)
+            st.pyplot(fig)
+
         st.title("Conversation Insights")
         insights = helper.conversation_insights(selected_user, df)
         insight1, insight2, insight3 = st.columns(3)
@@ -85,12 +125,16 @@ else:
 
         if selected_user == "Overall":
             st.subheader("Participation by Person")
-            counts, _ = helper.most_busy_users(df)
+            counts, participation_table = helper.most_busy_users(df)
             if not counts.empty:
-                fig, ax = plt.subplots()
-                ax.barh(counts.index[::-1], counts.values[::-1], color="#6C5CE7")
-                ax.set_xlabel("Messages")
-                st.pyplot(fig)
+                col1, col2 = st.columns(2)
+                with col1:
+                    fig, ax = plt.subplots()
+                    ax.barh(counts.index[::-1], counts.values[::-1], color="#6C5CE7")
+                    ax.set_xlabel("Messages")
+                    st.pyplot(fig)
+                with col2:
+                    st.dataframe(participation_table, use_container_width=True)
 
         st.title("Word Cloud")
         wordcloud = helper.create_wordcloud(selected_user, df)
@@ -117,11 +161,32 @@ else:
         if emoji_df.empty:
             st.info("No emoji shared.")
         else:
+            helper.configure_emoji_font()
             col1, col2 = st.columns(2)
             with col1:
                 st.dataframe(emoji_df, use_container_width=True)
             with col2:
                 fig, ax = plt.subplots()
-                top_emojis = emoji_df.head(5)
-                ax.pie(top_emojis["count"], labels=top_emojis["emoji"], autopct="%0.2f%%")
+                top_emojis = emoji_df.head(10)
+                ax.barh(top_emojis["emoji"][::-1], top_emojis["count"][::-1], color="#E17055")
+                ax.set_xlabel("Uses")
                 st.pyplot(fig)
+
+        st.title("Message Search")
+        search_query = st.text_input("Search messages", placeholder="Type a word or phrase to search...")
+        if search_query:
+            results = helper.search_messages(selected_user, df, search_query)
+            if results.empty:
+                st.info(f"No messages found containing **{search_query}**.")
+            else:
+                st.write(f"Found **{len(results)}** matching message(s):")
+                st.dataframe(results, use_container_width=True)
+
+        st.title("Download Report")
+        report_csv = helper.build_report_csv(selected_user, df, stats=(num_messages, words, media_messages, links))
+        st.download_button(
+            label="Download analysis as CSV",
+            data=report_csv,
+            file_name=f"whatsapp_analysis_{selected_user.replace(' ', '_')}.csv",
+            mime="text/csv",
+        )
